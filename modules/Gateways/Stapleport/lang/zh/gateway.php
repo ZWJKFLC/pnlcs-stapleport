@@ -10,4 +10,5 @@ return [
     'unavailable' => 'Stapleport 需要 HTTPS 和无需换汇的美元待付账单。如不可用，请选择其他付款方式。',
     'hosted' => '请通过账单上的 Stapleport 收银台付款。',
     'refund' => '请手动退款并在 PNLCS 中登记退款。',
+    'review' => '该账单需要核对。请勿重复付款，请提供账单号联系客服。',
 ];

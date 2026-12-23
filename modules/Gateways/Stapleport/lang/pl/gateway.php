@@ -10,4 +10,5 @@ return [
     'unavailable' => 'Stapleport wymaga HTTPS i nieopłaconej faktury w USD bez przeliczenia waluty. Jeśli usługa jest niedostępna, wybierz inną metodę płatności.',
     'hosted' => 'Użyj strony płatności Stapleport na fakturze.',
     'refund' => 'Zwróć płatność ręcznie i zarejestruj zwrot w PNLCS.',
+    'review' => 'Faktura wymaga weryfikacji. Nie płać ponownie. Skontaktuj się z pomocą techniczną i podaj numer faktury.',
 ];

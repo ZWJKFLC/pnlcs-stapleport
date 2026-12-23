@@ -10,4 +10,5 @@ return [
     'unavailable' => 'Stapleport erfordert HTTPS und eine offene USD-Rechnung ohne Währungsumrechnung. Falls nicht verfügbar, wählen Sie eine andere Zahlungsart.',
     'hosted' => 'Nutzen Sie die Stapleport-Zahlungsseite auf der Rechnung.',
     'refund' => 'Erstatten Sie die Zahlung manuell und vermerken Sie die Erstattung in PNLCS.',
+    'review' => 'Diese Rechnung muss geprüft werden. Zahlen Sie nicht erneut. Kontaktieren Sie den Support mit der Rechnungsnummer.',
 ];

@@ -10,4 +10,5 @@ return [
     'unavailable' => 'Stapleport requires HTTPS and an outstanding USD invoice without currency conversion. If unavailable, choose another payment method.',
     'hosted' => 'Use the Stapleport checkout on the invoice.',
     'refund' => 'Refund the payment manually and record the refund in PNLCS.',
+    'review' => 'This invoice needs review. Do not pay again. Contact support with the invoice number.',
 ];

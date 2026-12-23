@@ -3,6 +3,7 @@
 use App\Events\InvoicePaid;
 use App\Models\GatewaySettings;
 use App\Models\Invoice;
+use App\Models\ModuleCredential;
 use App\Models\Transaction;
 use App\Services\Module\ModuleRegistry;
 use Illuminate\Http\Client\Request;
@@ -35,6 +36,17 @@ function stapleportFields(string $html): array
     }
 
     return $fields;
+}
+
+function stapleportCheckout(array $notice, string $key, string $suffix = '', array $server = [], string $query = '')
+{
+    unset($notice['name']);
+    $notice['trade_status'] = 'CHECKOUT';
+    $fields = stapleportSign($notice, $key);
+
+    return test()->call('POST', '/gateway/stapleport/callback'.$query, $fields, [], [], $server + [
+        'HTTP_X_COLLECT_CHECKOUT' => '1', 'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+    ], http_build_query($fields).$suffix);
 }
 
 beforeEach(function () {
@@ -103,6 +115,87 @@ test('Stapleport queries both trade numbers and applies a confirmed payment only
     Event::assertDispatchedTimes(InvoicePaid::class, 1);
 });
 
+test('a signed checkout reserves only one live order and never books a payment', function () {
+    expect(ModuleCredential::where('module', 'stapleport')->exists())->toBeFalse();
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('payable');
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('payable');
+    expect($this->gateway->getPaymentForm($this->invoice))->toBe($this->html);
+    $record = ModuleCredential::where('module', 'stapleport')->sole();
+    expect($record->getRawOriginal('value'))->not->toContain($this->key)
+        ->and($record->toArray())->not->toHaveKey('value');
+    $second = ['trade_no' => bin2hex(random_bytes(16))] + $this->notice;
+    stapleportCheckout($second, $this->key)->assertOk()->assertContent('blocked');
+    $this->get('/gateway/stapleport/callback?'.http_build_query(stapleportSign($second, $this->key)))->assertStatus(400);
+    Http::assertNothingSent();
+    Event::assertNotDispatched(InvoicePaid::class);
+    expect(Transaction::where('invoice_id', $this->invoice->id)->exists())->toBeFalse();
+});
+
+test('preflight rejects ambiguous or unauthenticated input before reserving a checkout', function () {
+    stapleportCheckout($this->notice, 'wrong')->assertStatus(400);
+    stapleportCheckout($this->notice, $this->key, '&pid=72')->assertStatus(400);
+    stapleportCheckout($this->notice, $this->key, '', ['HTTP_X_COLLECT_CHECKOUT' => '0'])->assertStatus(400);
+    stapleportCheckout($this->notice, $this->key, '', ['CONTENT_TYPE' => 'text/plain'])->assertStatus(400);
+    stapleportCheckout($this->notice, $this->key, '', [], '?pid=72')->assertStatus(400);
+    stapleportCheckout(['type' => 'usdsp'] + $this->notice, $this->key)->assertStatus(400);
+    stapleportCheckout(['money' => '15.00'] + $this->notice, $this->key)->assertOk()->assertContent('blocked');
+    expect(ModuleCredential::where('module', 'stapleport')->exists())->toBeFalse();
+    Http::assertNothingSent();
+    Event::assertNotDispatched(InvoicePaid::class);
+});
+
+test('changed invoices cannot reopen a checkout or create a second order', function (array $change) {
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('payable');
+    $this->invoice->fresh()->update($change);
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('blocked');
+    expect($this->gateway->getPaymentForm($this->invoice))->toBe(e(__('stapleport::gateway.review')));
+    Http::fake(['pay.example.org/api.php' => Http::response($this->order)]);
+    $this->get($this->url)->assertStatus(409);
+    expect(Transaction::where('invoice_id', $this->invoice->id)->exists())->toBeFalse();
+    Event::assertNotDispatched(InvoicePaid::class);
+})->with([
+    [['credit' => 5]], [['status' => 'cancelled']], [['status' => 'paid']], [['billing_currency' => 'EUR']],
+    [['payment_method' => 'stripe']], [['total' => 20]],
+]);
+
+test('credit or invoice ownership changed before the first checkout cannot authorize a stale form', function () {
+    $this->invoice->update(['credit' => 5]);
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('blocked');
+    $this->invoice->update(['credit' => 2.5, 'client_id' => Invoice::factory()->create()->client_id]);
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('blocked');
+    expect(ModuleCredential::where('module', 'stapleport')->exists())->toBeFalse();
+    Http::assertNothingSent();
+});
+
+test('rotation blocks new checkouts but a confirmed live notification uses its original encrypted settings', function () {
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('payable');
+    $nextKey = bin2hex(random_bytes(32));
+    stapleportConfigure(['sandbox' => '1', 'pid' => '73', 'secret_key' => $nextKey, 'origin' => 'https://test.example.org']);
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('blocked');
+    stapleportCheckout(['pid' => '73', 'type' => 'usdsp'] + $this->notice, $nextKey)->assertOk()->assertContent('blocked');
+    expect($this->gateway->getPaymentForm($this->invoice))->not->toContain('<form');
+    $this->get('/gateway/stapleport/callback?'.http_build_query(stapleportSign($this->notice, $nextKey)))->assertStatus(400);
+    Http::assertNothingSent();
+    Http::fake(['pay.example.org/api.php' => Http::response($this->order)]);
+    $this->get($this->url)->assertOk()->assertContent('success');
+    $this->get($this->url)->assertOk()->assertContent('success');
+    expect(Transaction::where('invoice_id', $this->invoice->id)->count())->toBe(1);
+    Event::assertDispatchedTimes(InvoicePaid::class, 1);
+});
+
+test('a change of payment channel during remote confirmation blocks booking', function () {
+    stapleportCheckout($this->notice, $this->key)->assertOk()->assertContent('payable');
+    Http::fake(function () {
+        $this->invoice->update(['payment_method' => 'paypal']);
+
+        return Http::response($this->order);
+    });
+    $this->get($this->url)->assertStatus(409);
+    expect($this->invoice->fresh()->payment_method)->toBe('paypal')
+        ->and(Transaction::where('invoice_id', $this->invoice->id)->exists())->toBeFalse();
+    Event::assertNotDispatched(InvoicePaid::class);
+});
+
 test('Stapleport rejects malformed, ambiguous and misbound notifications before querying', function () {
     $this->get($this->url.'&pid=72')->assertStatus(400);
     $this->get(str_replace('12.50', '12.51', $this->url))->assertStatus(400);
@@ -144,6 +237,10 @@ test('Stapleport sandbox can display checkout but can never settle an invoice', 
     stapleportConfigure(['sandbox' => '1']);
     $fields = stapleportFields($this->gateway->getPaymentForm($this->invoice));
     expect($fields['type'])->toBe('usdsp')->and($fields['out_trade_no'])->not->toBe($this->notice['out_trade_no']);
+    $testOrder = ['type' => $fields['type'], 'out_trade_no' => $fields['out_trade_no']] + $this->notice;
+    stapleportCheckout($testOrder, $this->key)->assertOk()->assertContent('payable');
+    expect(ModuleCredential::where('module', 'stapleport')->exists())->toBeFalse();
+    $this->get('/gateway/stapleport/callback?'.http_build_query(stapleportSign($testOrder, $this->key)))->assertStatus(400);
     $this->get($this->url)->assertStatus(400);
     stapleportConfigure(['origin' => 'http://pay.example.org']);
     expect($this->gateway->getPaymentForm($this->invoice))->not->toContain('<form');
@@ -186,3 +283,47 @@ test('the discovered gateway loads all labels from the module folder', function 
         expect(__("stapleport::gateway.{$name}"))->toBe($label);
     }
 })->with(['en', 'de', 'pl', 'tr', 'zh']);
+
+if (getenv('STAPLEPORT_EPAY_PATH')) {
+    test('PNLCS and EPay on loopback retain one order and recheck the balance', function (string $scenario) {
+        $process = proc_open(['node', __DIR__.'/epay-bridge.mjs'], [['pipe', 'r'], ['pipe', 'w']], $pipes);
+        stream_set_timeout($pipes[1], 10);
+        $write = fn ($data) => fwrite($pipes[0], json_encode($data, JSON_THROW_ON_ERROR)."\n");
+        $read = fn () => json_decode(fgets($pipes[1]), true, flags: JSON_THROW_ON_ERROR);
+        try {
+            $write(['fields' => $this->fields, 'key' => $this->key, 'scenario' => $scenario]);
+            Http::fake(function ($request) use ($read, $write) {
+                expect($request->url())->toBe('https://pay.example.org/api.php');
+                $write($request->data());
+
+                return Http::response($read());
+            });
+            while (true) {
+                $event = $read();
+                if ($event['type'] === 'ok') {
+                    break;
+                }
+                if ($event['type'] === 'preflight') {
+                    parse_str($event['body'], $fields);
+                    $response = $this->call('POST', '/gateway/stapleport/callback', $fields, [], [], [
+                        'HTTP_X_COLLECT_CHECKOUT' => '1', 'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+                    ], $event['body']);
+                    $write($response->assertOk()->getContent());
+                } elseif ($event['type'] === 'seen' && $scenario === 'stale') {
+                    $this->invoice->update(['credit' => 5]);
+                } elseif ($event['type'] === 'callback') {
+                    $this->get($event['path'])->assertOk()->assertContent('success');
+                    $write($this->get($event['path'])->assertOk()->getContent());
+                }
+            }
+        } finally {
+            fclose($pipes[0]);
+            fclose($pipes[1]);
+            $exit = proc_close($process);
+        }
+        expect($exit)->toBe(0);
+        $count = $scenario === 'stale' ? 0 : 1;
+        expect(Transaction::where('invoice_id', $this->invoice->id)->count())->toBe($count);
+        Event::assertDispatchedTimes(InvoicePaid::class, $count);
+    })->with(['stale', 'partial']);
+}

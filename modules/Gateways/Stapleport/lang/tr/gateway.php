@@ -10,4 +10,5 @@ return [
     'unavailable' => 'Stapleport, HTTPS bağlantısı ve kur dönüşümü yapılmamış ödenmemiş bir USD faturası gerektirir. Kullanılamıyorsa başka bir ödeme yöntemi seçin.',
     'hosted' => 'Faturadaki Stapleport ödeme sayfasını kullanın.',
     'refund' => 'Ödemeyi elle iade edin ve iadeyi PNLCS sistemine kaydedin.',
+    'review' => 'Bu faturanın incelenmesi gerekiyor. Tekrar ödeme yapmayın. Fatura numaranızla destek ekibine başvurun.',
 ];
