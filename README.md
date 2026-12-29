@@ -136,3 +136,7 @@ Retain the bridge database and billing records for reconciliation.
 
 MIT. Derived from [the original gateway contribution](https://github.com/Panelica/pnlcs/pull/729).
 See [LICENSE](LICENSE).
+
+## Support
+
+[Email agent@stapleport.com](mailto:agent@stapleport.com) for setup help. Include the plugin version and a redacted error message. Keep credentials, checkout links and customer details private.
